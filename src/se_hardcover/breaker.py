@@ -84,6 +84,11 @@ class CreateBreaker:
         """Log an automatic create right before its mutation is sent."""
         self.store.record_create_attempt(se_url, kind)
 
+    def trip(self, reason: str) -> None:
+        """Trip from outside the create path (the API contract canary). No-op if tripped."""
+        if self.store.breaker_state() is None:
+            self._trip(reason)
+
     def _trip(self, reason: str, *, repeat: bool = False) -> Block:
         logger.error("Create breaker tripped: %s", reason)
         self.store.trip_breaker(reason)

@@ -40,6 +40,7 @@ Anything that writes to Hardcover honors `DRY_RUN=true` — use it liberally.
 - `audit.py` — discrepancy detection + fixes for existing editions.
 - `reconcile.py` — periodic coverage + data-integrity sweep run by the daemon.
 - `breaker.py` — create circuit breaker: pauses automatic creates that look like a loop.
+- `canary.py` + `api_contract.json` — daily check of Hardcover's live schema against a snapshot.
 - `state.py` — sqlite: catalog cache, processed log, review queue.
 - `webapp.py` + `web/index.html` — FastAPI review UI (optional `[web]` extra).
 
@@ -94,6 +95,12 @@ Tests mirror modules (`tests/test_*.py`) and run fully offline against fixtures.
     (default 10) in 24h. Tripped, it blocks all automatic creates until
     `se-hardcover breaker --reset`. New automatic create paths must call it too;
     human-picked creates (review UI/CLI) are exempt. Dry runs skip it.
+18. **`api_contract.json` is the reviewed API contract.** The daemon compares the
+    live schema of every mutation we send (and its input types) with it daily
+    (`canary.py`), posts any drift once, and trips the breaker on breaking drift.
+    When you change a mutation or a dto field, or after reviewing reported drift,
+    run `se-hardcover contract --write-snapshot` and commit the file with the code.
+    A new mutation goes in `canary.MUTATIONS`.
 
 **Matching rules:**
 

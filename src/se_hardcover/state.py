@@ -68,6 +68,13 @@ CREATE TABLE IF NOT EXISTS create_attempts (
 );
 CREATE INDEX IF NOT EXISTS create_attempts_url ON create_attempts (se_url);
 
+-- Small named values (API contract canary bookkeeping).
+CREATE TABLE IF NOT EXISTS kv (
+    key           TEXT PRIMARY KEY,
+    value         TEXT,
+    updated_at    TEXT DEFAULT (datetime('now'))
+);
+
 -- Single row: the create circuit breaker. tripped_at NULL means closed.
 CREATE TABLE IF NOT EXISTS create_breaker (
     id            INTEGER PRIMARY KEY CHECK (id = 1),
@@ -265,6 +272,24 @@ class Store:
                 [(i, current[i]) for i in new],
             )
         return new
+
+    # -- small named values -------------------------------------------------
+
+    def kv_get(self, key: str) -> str | None:
+        row = self._conn.execute("SELECT value FROM kv WHERE key = ?", (key,)).fetchone()
+        return row[0] if row else None
+
+    def kv_set(self, key: str, value: str) -> None:
+        with self._tx() as c:
+            c.execute(
+                "INSERT INTO kv (key, value, updated_at) VALUES (?, ?, datetime('now')) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')",
+                (key, value),
+            )
+
+    def kv_delete(self, key: str) -> None:
+        with self._tx() as c:
+            c.execute("DELETE FROM kv WHERE key = ?", (key,))
 
     # -- create circuit breaker ---------------------------------------------
 

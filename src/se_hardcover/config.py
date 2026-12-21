@@ -45,6 +45,10 @@ class Settings(BaseSettings):
     # same-book-twice check always applies.
     create_daily_limit: int = 10
 
+    # How often the daemon compares Hardcover's live API schema with the
+    # checked-in contract snapshot (canary.py), in seconds. 0 disables it.
+    contract_check_interval: int = 86400
+
     # Global write guard. When true, no mutations are sent to Hardcover.
     dry_run: bool = False
 

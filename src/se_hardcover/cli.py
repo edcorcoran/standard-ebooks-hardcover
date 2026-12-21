@@ -10,6 +10,7 @@ Subcommands:
   review       list / resolve the review queue
   watch        daemon: poll the Atom feed and sync new releases
   breaker      show or reset the create circuit breaker
+  contract     compare Hardcover's live API schema with the checked-in snapshot
 """
 
 from __future__ import annotations
@@ -25,6 +26,14 @@ from . import standard_ebooks as se
 from .audit import apply_fixes as apply_fixes_impl
 from .audit import audit_editions, find_duplicates, match_editions, summarize, write_report
 from .breaker import CreateBreaker
+from .canary import (
+    SNAPSHOT_PATH,
+    check_contract,
+    diff_contract,
+    fetch_contract,
+    load_snapshot,
+    write_snapshot,
+)
 from .catalog import build_catalog
 from .config import load_settings
 from .hardcover import HardcoverAuthError, HardcoverClient
@@ -367,6 +376,9 @@ def _watch_cycle(settings, notifier: Notifier, *, run_audit: bool = False) -> No
     with Store(settings.state_db_path) as store:
         ref = resolve_ref_data(client)
         breaker = CreateBreaker(store, notifier, settings.create_daily_limit)
+        # First, so a breaking API change pauses creates before this cycle makes any.
+        check_contract(client, store, notifier, breaker,
+                       interval=settings.contract_check_interval)
         entries = se.fetch_new_releases()
         log.info("Feed: %d entries", len(entries))
         for entry in entries:
@@ -436,6 +448,34 @@ def breaker(
                        "Check Hardcover for duplicates, then run `se-hardcover breaker --reset`.")
         else:
             typer.echo("Not tripped: automatic creates are enabled.")
+
+
+# -- API contract canary --------------------------------------------------
+
+
+@app.command()
+def contract(
+    write: bool = typer.Option(
+        False, "--write-snapshot",
+        help="Save the live schema as the new snapshot (review the diff first, then commit).",
+    ),
+):
+    """Compare Hardcover's live API schema with the checked-in snapshot (read-only)."""
+    client = _client()
+    live = fetch_contract(client)
+    changes = diff_contract(load_snapshot(), live)
+    for c in changes:
+        typer.echo(f"• {c}")
+    if write:
+        write_snapshot(live)
+        typer.echo(f"Snapshot written to {SNAPSHOT_PATH} ({len(changes)} change(s)).")
+        return
+    if not changes:
+        typer.echo("Live API matches the snapshot.")
+        return
+    breaking = sum(c.breaking for c in changes)
+    typer.echo(f"{len(changes)} difference(s), {breaking} breaking.")
+    raise typer.Exit(1 if breaking else 0)
 
 
 def _sleep_interruptibly(seconds: int, stopping: dict) -> None:

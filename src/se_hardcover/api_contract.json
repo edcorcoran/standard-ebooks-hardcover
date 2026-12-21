@@ -1,0 +1,158 @@
+{
+  "mutations": {
+    "insert_author": {
+      "args": {
+        "object": "AuthorInputType!"
+      },
+      "returns": "AuthorIdType"
+    },
+    "insert_book": {
+      "args": {
+        "edition": "EditionInput!"
+      },
+      "returns": "OptionalEditionIdType"
+    },
+    "insert_edition": {
+      "args": {
+        "book_id": "Int!",
+        "edition": "EditionInput!"
+      },
+      "returns": "EditionIdType"
+    },
+    "insert_image": {
+      "args": {
+        "image": "ImageInput!"
+      },
+      "returns": "ImageIdType"
+    },
+    "update_edition": {
+      "args": {
+        "edition": "EditionInput!",
+        "id": "Int!"
+      },
+      "returns": "EditionIdType"
+    }
+  },
+  "types": {
+    "AuthorIdType": {
+      "fields": {
+        "author": "authors",
+        "dropped_fields": "[String]",
+        "errors": "[String]",
+        "id": "Int",
+        "warnings": "[String]"
+      },
+      "kind": "OBJECT"
+    },
+    "AuthorInputType": {
+      "fields": {
+        "alias_id": "Int",
+        "bio": "String",
+        "born_date": "date",
+        "born_year": "Int",
+        "country_id": "Int",
+        "curation_status": "String",
+        "death_date": "date",
+        "death_year": "Int",
+        "gender_id": "Int",
+        "id": "Int",
+        "image_id": "Int",
+        "is_bipoc": "Boolean",
+        "is_lgbtq": "Boolean",
+        "location": "String",
+        "locked": "Boolean",
+        "name": "String",
+        "name_personal": "String",
+        "slug": "String"
+      },
+      "kind": "INPUT_OBJECT"
+    },
+    "BookDtoInput": {
+      "fields": {
+        "asin": "String",
+        "audio_seconds": "Int",
+        "contributions": "[ContributionInputType]",
+        "country_id": "Int",
+        "edition_format": "String",
+        "edition_information": "String",
+        "image_id": "Int",
+        "isbn_10": "String",
+        "isbn_13": "String",
+        "language_id": "Int",
+        "no_isbn": "Boolean",
+        "page_count": "Int",
+        "publisher_id": "Int",
+        "reading_format_id": "Int",
+        "release_date": "date",
+        "subtitle": "String",
+        "title": "String"
+      },
+      "kind": "INPUT_OBJECT"
+    },
+    "ContributionInputType": {
+      "fields": {
+        "author_id": "Int!",
+        "contribution": "String",
+        "contributor_role_id": "Int",
+        "contributor_specialization_id": "Int",
+        "primary_override": "ContributionPrimaryOverride"
+      },
+      "kind": "INPUT_OBJECT"
+    },
+    "ContributionPrimaryOverride": {
+      "kind": "ENUM",
+      "values": [
+        "inherit",
+        "not_primary",
+        "primary"
+      ]
+    },
+    "EditionIdType": {
+      "fields": {
+        "created": "Boolean",
+        "dropped_fields": "[String]",
+        "edition": "editions",
+        "errors": "[String]",
+        "id": "Int",
+        "warnings": "[String]"
+      },
+      "kind": "OBJECT"
+    },
+    "EditionInput": {
+      "fields": {
+        "book_id": "Int",
+        "curation_status": "String",
+        "dto": "BookDtoInput",
+        "locked": "Boolean",
+        "state": "String"
+      },
+      "kind": "INPUT_OBJECT"
+    },
+    "ImageIdType": {
+      "fields": {
+        "id": "Int!",
+        "image": "images"
+      },
+      "kind": "OBJECT"
+    },
+    "ImageInput": {
+      "fields": {
+        "imageable_id": "Int!",
+        "imageable_type": "String!",
+        "url": "String!"
+      },
+      "kind": "INPUT_OBJECT"
+    },
+    "OptionalEditionIdType": {
+      "fields": {
+        "created": "Boolean",
+        "edition": "editions",
+        "errors": "[String]",
+        "id": "Int",
+        "matched_by": "String",
+        "throttled": "Boolean"
+      },
+      "kind": "OBJECT"
+    }
+  }
+}

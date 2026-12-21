@@ -6,7 +6,7 @@ updated: 2026-12-21
 
 # 2026-12-20: daemon created 12 copies of one new book
 
-See also [[LESSONS]] and the project's `CLAUDE.md` (invariants 13–17).
+See also [[LESSONS]] and the project's `CLAUDE.md` (invariants 13–18).
 
 ## What Ed saw
 
@@ -92,10 +92,15 @@ First cycle after deploy: 1,626 live editions, 0 errors, 0 creates, no Discord p
    all automatic creates and alerts once (then daily while paused).
    `se-hardcover breaker --reset` re-enables them. It would have stopped the
    incident at the second copy, whatever the bug.
-3. **API contract canary.** Hardcover's API is beta and changed with no notice.
-   Once a day, introspect the input types we send (`EditionInput`,
-   `BookDtoInput`, `ContributionInputType`, `ImageInput`), compare them to a
-   checked-in snapshot, and alert on any difference, before a write fails.
+3. **API contract canary** — **done 2026-12-21** (`canary.py`,
+   `api_contract.json`, CLAUDE.md invariant 18). Once a day the daemon
+   introspects the 5 mutations we send, every input type they take and what they
+   return, and compares them to the checked-in snapshot. Any drift is posted once;
+   breaking drift (removed, retyped or newly required) also trips the create
+   breaker. Replayed against this incident it reports
+   `ContributionInputType.contributor_role_id: added` — but only if the field
+   was new that day. A new *rule* on an existing field is invisible to
+   introspection; the create guards and breaker cover that case.
 4. **Alert on the same error once, not hourly.** Store the error and its target
    in sqlite, like `known_duplicates`. Post the first time and when it clears;
    otherwise stay quiet. Matches the "announce once" rule for this project.

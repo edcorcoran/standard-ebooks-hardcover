@@ -64,6 +64,7 @@ Copy `.env.example` to `.env` and fill in:
 | `POLL_INTERVAL` | no | Daemon poll interval in seconds (default `3600`). |
 | `AUDIT_INTERVAL` | no | Reconcile-audit cadence in seconds (`0` = every poll cycle). |
 | `CREATE_DAILY_LIMIT` | no | Automatic creates per 24h before the create circuit breaker pauses them (default `10`, `0` = no limit). |
+| `CONTRACT_CHECK_INTERVAL` | no | Seconds between checks of Hardcover's API schema against `api_contract.json` (default `86400`, `0` = off). |
 | `AUDIT_CHECK_COVERS` | no | If `true` (default), the audit also compares cover images. |
 | `HEARTBEAT_PATH` | no | File touched each successful daemon cycle (Docker healthcheck). |
 | `DRY_RUN` | no | If `true`, never send mutations to Hardcover. |
@@ -107,6 +108,10 @@ se-hardcover sweep
 # Create circuit breaker — pauses automatic creates if they look like a loop
 se-hardcover breaker                                  # status + creates in the last 24h
 se-hardcover breaker --reset                          # re-enable after checking Hardcover
+
+# API contract canary — has Hardcover changed the mutations we send? (read-only)
+se-hardcover contract
+se-hardcover contract --write-snapshot                # after reviewing a change; commit the file
 ```
 
 ### The reconcile audit
