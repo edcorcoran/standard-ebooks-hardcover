@@ -1,0 +1,99 @@
+---
+status: resolved (11 Hardcover merges pending)
+tags: [incident, se-hardcover, hardcover-api, daemon]
+updated: 2026-12-21
+---
+
+# 2026-12-20: daemon created 12 copies of one new book
+
+See also [[LESSONS]] and the project's `CLAUDE.md` (invariants 13–15).
+
+## What Ed saw
+
+Hourly Discord errors, starting about 23:46 UTC on 2026-12-20 (evening, US time):
+`insert_book` errors for *Nemesis at Raynham Parva* (an SE release that day),
+a "coverage error" summary, and two new "duplicate book" warnings every hour.
+
+## What actually happened
+
+1. **Hardcover changed its API that day.** Credits now carry a structured
+   `contributor_role_id` (from the new `contributor_roles` table). A new credit
+   with only a text label is refused: *"Choose a role for author 213090: a credit
+   without a role can only keep its existing text"*. Author 213090 is "Anonymous",
+   whom SE lists as the cover illustrator. We sent `contribution: "Illustrator"`
+   with no role id.
+2. **That step runs after the book already exists.** The pipeline is
+   `insert_book` → cover → `update_edition(contributions)`. The last step failed,
+   the exception went up through `sync_book`, and the item was recorded as a plain
+   `error` with **no book id**.
+3. **Errors are retried every cycle, by two paths.** The feed poll and the
+   reconcile coverage sweep both retry `error` items, so each hour created two
+   more authorless books. That made 12 books (books 3214377–3214798) before
+   the daemon was stopped at 05:03 UTC.
+
+The earlier no-retry guard (invariant 3) only stopped retries *within one
+request*. Nothing stopped the next cycle from running the whole create again.
+
+### Two older, quieter loops found along the way
+
+- **Merged tombstones.** 24 editions under our publisher have
+  `state: "duplicate"` (a librarian merged them into another edition).
+  Hardcover accepts `update_edition` on them but saves nothing. The audit retried
+  three of them every hour ("never persisted" errors since 2026-11-12).
+- **False "cover reset".** `covers_fixed` was counted when the image was
+  uploaded, not when the edition update stuck. Since 2026-12-20 14:39 every
+  summary counted one cover fix on a tombstone, so every hourly cycle looked
+  noteworthy enough to post to Discord.
+
+## Fix (deployed to CrimeMob 2026-12-21 ~05:10 UTC)
+
+- `se_contributions_to_dto` sends `contributor_role_id` + label for every credit
+  (Author 1, Translator 64, Illustrator 70, Editor 34). It skips "Anonymous" or
+  "Unknown" non-author credits.
+- New `IncompleteCreate`: any failure after a create commits records the new ids
+  and marks the item `added` (detail `INCOMPLETE: …`), with one Discord error.
+- `sync_book` refuses to retry a create that previously failed (`insert_book:` /
+  `insert_edition:` errors). The item goes to the review queue instead.
+- `set_book_authors` now raises if the authors never persist, instead of
+  silently leaving the book authorless.
+- `editions_for_publisher` drops merged (`state == "duplicate"`) editions.
+- `covers_fixed` counts only verified writes.
+- Offline regression tests: `tests/test_create_safety.py`. The `FakeClient` now
+  rejects unroled credits like the live API does.
+
+Repair: kept book 3214377 / edition 33609685
+(<https://hardcover.app/books/nemesis-at-raynham-parva>), set its author (J. J.
+Connington, role 1) and recorded it in prod state. Prod DB backup:
+`~/se-hardcover-backups/se_hardcover.sqlite3.2026-12-21-pre-roles-fix`.
+
+First cycle after deploy: 1,626 live editions, 0 errors, 0 creates, no Discord post.
+
+## Still to do by hand
+
+- Merge the 11 extra Nemesis books into `nemesis-at-raynham-parva`. Run
+  `se-hardcover duplicates` on CrimeMob for the links. There is no merge or
+  delete mutation in the API.
+- Commit and push the fix. CrimeMob is running it as an uncommitted patch on
+  5619d9c. After pushing: `git checkout -- . && git clean -fd tests && git pull`
+  there before the next rebuild.
+- The local `.venv` points at a Python 3.14 that is gone. Rebuild it.
+
+## Prevention: suggestions
+
+1. **Check before creating** (cheapest strong guard). Just before `insert_book`,
+   look for an edition under our publisher with the same title (`_eq`, one
+   query). If one exists, queue the book instead of creating. This works even if
+   the state DB is wrong, lost or out of date. It would have stopped 11 of the 12.
+2. **Create circuit breaker.** If a cycle would create more than N books, or the
+   same SE URL more than once per day, switch the daemon to dry-run and alert
+   once. That covers failure modes nobody has seen yet.
+3. **API contract canary.** Hardcover's API is beta and changed with no notice.
+   Once a day, introspect the input types we send (`EditionInput`,
+   `BookDtoInput`, `ContributionInputType`, `ImageInput`), compare them to a
+   checked-in snapshot, and alert on any difference, before a write fails.
+4. **Alert on the same error once, not hourly.** Store the error and its target
+   in sqlite, like `known_duplicates`. Post the first time and when it clears;
+   otherwise stay quiet. Matches the "announce once" rule for this project.
+5. **One write path per item per cycle.** The feed and the coverage sweep both
+   handled the same book in one cycle, doubling the damage. Skip in the coverage
+   sweep anything the feed already handled this cycle.

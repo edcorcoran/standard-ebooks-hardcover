@@ -1,3 +1,4 @@
+from se_hardcover.hardcover import HardcoverError
 from se_hardcover.models import Contributor, HardcoverBookMatch, SeBook
 from se_hardcover.notify import Notifier
 from se_hardcover.state import Store
@@ -35,6 +36,12 @@ class FakeClient:
         return 7777
 
     def update_edition(self, edition_id, dto):
+        # Mirror the live API (since 2026-12-20): a new credit needs a structured role.
+        for c in dto.get("contributions") or []:
+            if not c.get("contributor_role_id"):
+                raise HardcoverError(
+                    f"update_edition: ['Choose a role for author {c['author_id']}: a credit "
+                    "without a role can only keep its existing text']")
         self.updated.append((edition_id, dto))
         self._edition_state.setdefault(edition_id, {}).update(dto)
         return {"id": edition_id}

@@ -16,7 +16,13 @@ from dataclasses import dataclass
 from .hardcover import HardcoverClient, se_contributions_to_dto
 from .models import SeBook
 from .state import Store
-from .sync import RefData, build_edition_dto, create_se_edition, finalize_edition
+from .sync import (
+    IncompleteCreate,
+    RefData,
+    build_edition_dto,
+    create_se_edition,
+    finalize_edition,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -165,7 +171,10 @@ def resolve_review_item(
     if action == "attach":
         if not book_id:
             raise ValueError("attach requires a Hardcover book_id.")
-        edition_id, cover_detail = create_se_edition(book, client, ref, book_id)
+        try:
+            edition_id, cover_detail = create_se_edition(book, client, ref, book_id)
+        except IncompleteCreate as inc:  # the edition exists: record it, never redo it
+            edition_id, cover_detail = inc.edition_id, f"INCOMPLETE: {inc.cause}"
         store.mark_processed(se_url, "added", book_id=book_id, edition_id=edition_id,
                              detail="review:attach")
         store.resolve_review(se_url)
@@ -173,7 +182,11 @@ def resolve_review_item(
                                 detail=cover_detail)
 
     if action == "create":
-        book_id, edition_id, cover_detail = _create_new_book(book, client, ref)
+        try:
+            book_id, edition_id, cover_detail = _create_new_book(book, client, ref)
+        except IncompleteCreate as inc:  # the book exists: record it, never redo it
+            book_id, edition_id = inc.book_id, inc.edition_id
+            cover_detail = f"INCOMPLETE: {inc.cause}"
         store.mark_processed(se_url, "added", book_id=book_id, edition_id=edition_id,
                              detail="review:create")
         store.resolve_review(se_url)
@@ -186,13 +199,20 @@ def resolve_review_item(
 def _create_new_book(
     book: SeBook, client: HardcoverClient, ref: RefData
 ) -> tuple[int | None, int | None, str]:
+    """Create a Hardcover book + SE edition. Raises IncompleteCreate (with the new
+    ids) if anything fails after insert_book committed — never a bare error, since
+    a caller that treats it as "not created" would create the book again."""
     result = client.insert_book_with_edition(build_edition_dto(book, ref))
     new_edition = result.get("edition") or {}
     edition_id = result.get("id") or new_edition.get("id")
     book_id = new_edition.get("book_id")
-    cover_detail = finalize_edition(book, client, ref, edition_id) if edition_id else "no edition"
-    if edition_id:
+    if not edition_id:
+        raise IncompleteCreate(book_id, None, RuntimeError(f"insert_book returned {result}"))
+    try:
+        cover_detail = finalize_edition(book, client, ref, edition_id)
         set_book_authors(client, edition_id, book)
+    except Exception as exc:
+        raise IncompleteCreate(book_id, edition_id, exc) from exc
     return book_id, edition_id, cover_detail
 
 
@@ -216,4 +236,4 @@ def set_book_authors(client: HardcoverClient, edition_id: int, book: SeBook) -> 
             "Author write did not persist for edition %s (attempt %d); retrying",
             edition_id, attempt + 1,
         )
-    logger.error("Failed to set authors on edition %s (%s)", edition_id, book.se_url)
+    raise RuntimeError(f"authors never persisted on edition {edition_id} ({book.se_url})")

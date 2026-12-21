@@ -94,6 +94,27 @@ def resolve_ref_data(
     )
 
 
+class IncompleteCreate(Exception):
+    """A create mutation committed on Hardcover but a follow-up step failed.
+
+    Carries the new ids so the caller records the book/edition as existing. The
+    API has no delete, and treating this as a plain error got the item retried
+    every cycle — each retry creating another book (12 orphans on 2026-12-20).
+    """
+
+    def __init__(self, book_id: int | None, edition_id: int | None, cause: Exception):
+        super().__init__(f"created book {book_id} / edition {edition_id}, then: {cause}")
+        self.book_id = book_id
+        self.edition_id = edition_id
+        self.cause = cause
+
+
+# processed.detail prefixes of a failed create. The create may have committed
+# before the failure (timeouts, post-insert steps), so it is never retried
+# automatically — the book goes to the review queue for a human instead.
+_FAILED_CREATE_PREFIXES = ("insert_book:", "insert_edition:")
+
+
 class Outcome(StrEnum):
     ADDED = "added"
     CREATED = "created"  # no attach target existed -> a new Hardcover book was created
@@ -148,6 +169,15 @@ def sync_book(
     if not force and store.is_done(book.se_url):
         return SyncResult(book.se_url, Outcome.SKIPPED_EXISTING, detail="already processed")
 
+    prior = store.processed_row(book.se_url) or {}
+    if (not force and prior.get("status") == "error"
+            and (prior.get("detail") or "").startswith(_FAILED_CREATE_PREFIXES)):
+        reason = f"automatic create failed earlier, check Hardcover first: {prior['detail']}"
+        store.enqueue_review(book.se_url, book.title, reason[:500], [])
+        store.mark_processed(book.se_url, "queued", detail=reason[:500])
+        notifier.queued(book.title, reason[:300])
+        return SyncResult(book.se_url, Outcome.QUEUED, detail=reason)
+
     # 1. Find candidate books on Hardcover.
     try:
         result = find_match(book, client)
@@ -165,6 +195,11 @@ def sync_book(
         except DryRunMutation:
             logger.info("[dry-run] would create new book for %s", book.title)
             return SyncResult(book.se_url, Outcome.DRY_RUN, detail="would insert_book")
+        except IncompleteCreate as inc:
+            # The book exists; record it so nothing ever creates it again.
+            new_book_id, edition_id = inc.book_id, inc.edition_id
+            cover_detail = f"INCOMPLETE: {inc.cause}"
+            notifier.error("create (book exists, follow-up failed)", f"{book.title}: {inc}")
         except Exception as exc:
             store.mark_processed(book.se_url, "error", detail=f"insert_book: {exc}")
             notifier.error("insert_book", f"{book.title}: {exc}")
@@ -224,6 +259,9 @@ def sync_book(
     except DryRunMutation:
         logger.info("[dry-run] would add edition to book %s for %s", book_id, book.title)
         return SyncResult(book.se_url, Outcome.DRY_RUN, book_id=book_id, detail="would insert_edition")
+    except IncompleteCreate as inc:
+        edition_id, cover_detail = inc.edition_id, f"INCOMPLETE: {inc.cause}"
+        notifier.error("insert_edition (edition exists, follow-up failed)", f"{book.title}: {inc}")
     except Exception as exc:
         store.mark_processed(book.se_url, "error", book_id=book_id, detail=f"insert_edition: {exc}")
         notifier.error("insert_edition", f"{book.title}: {exc}")
@@ -258,7 +296,10 @@ def create_se_edition(
     edition_id = edition.get("id") or (edition.get("edition") or {}).get("id")
     if not edition_id:
         raise RuntimeError(f"insert_edition returned no edition id: {edition}")
-    cover_detail = finalize_edition(book, client, ref, edition_id)
+    try:
+        cover_detail = finalize_edition(book, client, ref, edition_id)
+    except Exception as exc:
+        raise IncompleteCreate(book_id, edition_id, exc) from exc
     return edition_id, cover_detail
 
 

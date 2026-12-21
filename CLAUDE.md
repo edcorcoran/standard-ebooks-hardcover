@@ -69,6 +69,20 @@ Tests mirror modules (`tests/test_*.py`) and run fully offline against fixtures.
    accordingly.
 6. `_ilike` etc. are disabled; use exact `_eq` filters or the `search` query.
 
+**Added after the 2026-12-20 orphan-book incident (docs/2026-12-21-orphan-books-incident.md):**
+
+13. **A failed create is never retried automatically — across cycles too.** Once
+    `insert_book`/`insert_edition` returns, any later failure raises
+    `IncompleteCreate` carrying the new ids, and the item is recorded `added`.
+    A `processed` row with status `error` and detail `insert_book:`/`insert_edition:`
+    goes to the review queue, never back through the create path.
+14. Every contribution needs a structured `contributor_role_id` (Author=1,
+    Translator=64, Illustrator=70, Editor=34; see `CONTRIBUTOR_ROLES`). A bare
+    text `contribution` label is rejected for new credits.
+15. Editions with `state == "duplicate"` were merged into `canonical_id` by a
+    librarian. They keep our publisher_id but silently ignore writes, so
+    `editions_for_publisher` drops them. Never audit or write to them.
+
 **Matching rules:**
 
 7. `matching.py` is pure and unit-tested — put new signals there, not inline in
@@ -102,3 +116,6 @@ Tests mirror modules (`tests/test_*.py`) and run fully offline against fixtures.
   `tests/test_sync.py` rather than mocking HTTP.
 - Be a good citizen to both APIs: keep throttles, descriptive user-agent, and
   caching as they are.
+
+## Notes (Obsidian)
+This project is viewed in Obsidian through ~/Developer/ObsidianHub/standard-ebooks-hardcover. When writing notes here: start with YAML frontmatter (status, tags, updated), link related notes with [[wikilinks]], and name dated notes YYYY-MM-DD-topic.md. Put new notes in docs/.

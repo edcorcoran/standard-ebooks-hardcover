@@ -251,12 +251,20 @@ class HardcoverClient:
         return out
 
     def editions_for_publisher(self, publisher_id: int) -> list[HardcoverEdition]:
-        """All editions attributed to a publisher, with book + image + contributions."""
+        """All live editions attributed to a publisher, with book + image + contributions.
+
+        Editions a librarian merged away (``state == "duplicate"``, pointing at a
+        ``canonical_id``) are excluded: they keep their publisher_id but are
+        tombstones — Hardcover accepts ``update_edition`` on them and silently
+        persists nothing, so auditing them made the daemon retry the same doomed
+        writes every cycle (and count them as duplicates awaiting a merge that
+        had already happened).
+        """
         data = self.execute(
             """
             query ($pid: Int!) {
               editions(where: {publisher_id: {_eq: $pid}}, order_by: {id: asc}) {
-                id book_id title subtitle release_date
+                id book_id title subtitle release_date state
                 reading_format_id language_id publisher_id
                 isbn_10 isbn_13 asin image_id users_count
                 edition_format edition_information
@@ -269,7 +277,10 @@ class HardcoverClient:
             """,
             {"pid": publisher_id},
         )
-        return [_edition_from_row(r) for r in data.get("editions", [])]
+        return [
+            _edition_from_row(r) for r in data.get("editions", [])
+            if r.get("state") != MERGED_EDITION_STATE
+        ]
 
     def edition_fields(self, edition_id: int) -> dict[str, Any] | None:
         """Fetch the few fields used to verify a write actually persisted."""
@@ -544,17 +555,37 @@ def se_contributions_to_dto(
 
     ``resolve_author_id`` is a callable(name) -> int | None. Contributors that
     cannot be resolved are dropped (the book's own contributions still stand).
-    MARC roles are mapped to Hardcover contribution labels.
+
+    Every credit carries a structured ``contributor_role_id`` as well as its text
+    label. Since 2026-12-20 Hardcover rejects a new credit whose role is only free
+    text ("Choose a role for author …: a credit without a role can only keep its
+    existing text"), and primary authors are now credited as role 1 "Author"
+    rather than a null label. Role ids come from the ``contributor_roles`` table.
     """
-    role_labels = {"aut": None, "trl": "Translator", "ill": "Illustrator", "edt": "Editor"}
     out: list[dict[str, Any]] = []
     for c in contributors:
+        role = CONTRIBUTOR_ROLES.get(c.role)
+        if role is None:
+            continue  # a MARC role we don't map; never send an unroled credit
+        if c.role != "aut" and c.name.strip().lower() in _UNNAMED:
+            continue  # SE credits unknown cover artists as "Anonymous" — noise here
         author_id = resolve_author_id(c.name)
         if not author_id:
             continue
-        entry: dict[str, Any] = {"author_id": author_id}
-        label = role_labels.get(c.role, None)
-        if label:
-            entry["contribution"] = label
-        out.append(entry)
+        role_id, label = role
+        out.append({"author_id": author_id, "contribution": label,
+                    "contributor_role_id": role_id})
     return out
+
+
+# editions.state of an edition merged into another (its canonical_id).
+MERGED_EDITION_STATE = "duplicate"
+
+# MARC relator -> (Hardcover contributor_roles.id, label). Confirmed live 2026-12-21.
+CONTRIBUTOR_ROLES: dict[str, tuple[int, str]] = {
+    "aut": (1, "Author"),
+    "trl": (64, "Translator"),
+    "ill": (70, "Illustrator"),
+    "edt": (34, "Editor"),
+}
+_UNNAMED = {"anonymous", "unknown"}

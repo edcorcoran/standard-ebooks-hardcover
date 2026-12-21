@@ -1,0 +1,31 @@
+---
+status: living
+tags: [lessons, se-hardcover]
+updated: 2026-12-21
+---
+
+# Lessons
+
+Running log of lessons from working on the SE → Hardcover sync. The hard rules
+live in `CLAUDE.md`; this note gives the reasons behind them.
+
+## 2026-12-21: retry safety has to hold across cycles, not just within one call
+From [[2026-12-21-orphan-books-incident]]. The guard against retrying a create
+worked inside one request. The daemon re-ran the whole create every hour
+because the failure was recorded without the new ids. Rule: as soon as a create
+returns, its ids are recorded, whatever happens after.
+
+## 2026-12-21: Hardcover's API changes with no notice
+Structured contributor roles appeared overnight and turned a working pipeline
+into an orphan-book generator. Treat the schema as something that can change at
+any time: test against its current shape, and prefer checks that fail closed
+(queue for a human) over ones that retry.
+
+## 2026-12-21: "succeeded but didn't persist" can be permanent
+Not every dropped `update_edition` is the ~1/14 transient. Merged editions
+(`state: "duplicate"`) drop every write. A retry loop that never converges is a
+sign the target is in a state we don't model.
+
+## 2026-07-14: never retry a non-idempotent create
+A 429 storm plus automatic retries of `insert_book` produced 4 duplicate books.
+This led to `execute(..., idempotent=False)` and the single request lock.

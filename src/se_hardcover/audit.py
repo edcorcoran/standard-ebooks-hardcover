@@ -357,13 +357,14 @@ def auto_fix_discrepancies(
             result["duplicates"].append(duplicate)
             continue
         dto: dict = {}
+        cover_attempted = False
         for d in discs:
             if d.field == "book_match":
                 result["mis_attributed"].append(d)
             elif d.field == "cover":  # missing OR mismatched — SE cover wins
                 try:
                     dto["image_id"] = client.insert_image(edition_id, d.proposed, "Edition")
-                    result["covers_fixed"] += 1
+                    cover_attempted = True
                 except Exception as exc:
                     logger.warning("insert_image failed for %d: %s", edition_id, exc)
             elif d.field == "reading_format":
@@ -381,6 +382,9 @@ def auto_fix_discrepancies(
             try:
                 if update_edition_verified(client, edition_id, dto):
                     result["fixed"] += 1
+                    # Count a cover only once it verifiably stuck: an unverified
+                    # "fix" made every hourly summary look noteworthy (2026-12-20).
+                    result["covers_fixed"] += int(cover_attempted)
                 else:
                     result["errors"] += 1
             except Exception as exc:
