@@ -71,9 +71,10 @@ First cycle after deploy: 1,626 live editions, 0 errors, 0 creates, no Discord p
 ## Still to do by hand
 
 - ~~Merge the 11 extra Nemesis books~~ (done 2026-12-21 in the Hardcover UI:
-  Manage → Flag as duplicate → pick the target → "Keep this one"). Book
-  3214377 now holds all 12 SE editions; same-book extras are ignored by the
-  duplicate rule.
+  Manage → Flag as duplicate → pick the target → "Keep this one").
+- ~~Merge the 11 redundant editions~~ (done 2026-12-21: edition page → Manage →
+  Flag as duplicate → pick 33609685 → "Report duplicate", which a librarian
+  account merges at once). Book 3214377 now has exactly one edition, 33609685.
 - ~~Commit and push the fix~~ (done; CrimeMob now runs `main`).
 - ~~Rebuild the local `.venv`~~ (done, Python 3.13).
 
