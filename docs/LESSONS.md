@@ -9,6 +9,12 @@ updated: 2026-12-21
 Running log of lessons from working on the SE → Hardcover sync. The hard rules
 live in `CLAUDE.md`; this note gives the reasons behind them.
 
+## 2026-12-21: an alert that repeats every hour stops being read
+The incident's errors were posted every hour all night, mixed with summaries
+that were "noteworthy" only because a standing problem was still there. Post a
+problem when it starts and when it ends; keep its state in the DB, not in the
+message stream. See invariant 19.
+
 ## 2026-12-21: a Hardcover timeout doesn't mean the write failed
 "Delete this edition" in the Hardcover UI returned HTTP 408 every time, with no
 confirmation, yet both deletes had gone through. Same trap as the incident: after

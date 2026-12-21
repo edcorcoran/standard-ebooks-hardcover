@@ -41,7 +41,8 @@ Anything that writes to Hardcover honors `DRY_RUN=true` — use it liberally.
 - `reconcile.py` — periodic coverage + data-integrity sweep run by the daemon.
 - `breaker.py` — create circuit breaker: pauses automatic creates that look like a loop.
 - `canary.py` + `api_contract.json` — daily check of Hardcover's live schema against a snapshot.
-- `state.py` — sqlite: catalog cache, processed log, review queue.
+- `notify.py` — Discord posts; `alert`/`resolve` post a repeating error once, and again when it clears.
+- `state.py` — sqlite: catalog cache, processed log, review queue, alerts.
 - `webapp.py` + `web/index.html` — FastAPI review UI (optional `[web]` extra).
 
 Tests mirror modules (`tests/test_*.py`) and run fully offline against fixtures.
@@ -101,6 +102,14 @@ Tests mirror modules (`tests/test_*.py`) and run fully offline against fixtures.
     When you change a mutation or a dto field, or after reviewing reported drift,
     run `se-hardcover contract --write-snapshot` and commit the file with the code.
     A new mutation goes in `canary.MUTATIONS`.
+19. **A repeating error is posted once.** Errors that can recur every cycle go
+    through `notifier.alert(store, key, …)` (book errors use `book_alert_key`), not
+    `notifier.error`. It posts the first time (or after `after` failures in a row)
+    and when `resolve` clears it; a different error on the same key posts again.
+    The reconcile summary counts standing problems only when they are new.
+20. **One write path per book per cycle.** The feed poll passes the SE URLs it
+    handled to `reconcile(skip=…)`; the coverage sweep leaves them for the next
+    cycle. Any new path that can write for a book in the same cycle joins that set.
 
 **Matching rules:**
 

@@ -6,7 +6,7 @@ updated: 2026-12-21
 
 # 2026-12-20: daemon created 12 copies of one new book
 
-See also [[LESSONS]] and the project's `CLAUDE.md` (invariants 13–18).
+See also [[LESSONS]] and the project's `CLAUDE.md` (invariants 13–20).
 
 ## What Ed saw
 
@@ -101,9 +101,15 @@ First cycle after deploy: 1,626 live editions, 0 errors, 0 creates, no Discord p
    `ContributionInputType.contributor_role_id: added` — but only if the field
    was new that day. A new *rule* on an existing field is invisible to
    introspection; the create guards and breaker cover that case.
-4. **Alert on the same error once, not hourly.** Store the error and its target
-   in sqlite, like `known_duplicates`. Post the first time and when it clears;
-   otherwise stay quiet. Matches the "announce once" rule for this project.
-5. **One write path per item per cycle.** The feed and the coverage sweep both
-   handled the same book in one cycle, doubling the damage. Skip in the coverage
-   sweep anything the feed already handled this cycle.
+4. **Alert on the same error once, not hourly** — **done 2026-12-21** (`alerts`
+   table, `Notifier.alert`/`resolve`, CLAUDE.md invariant 19). Each repeating
+   error is keyed by what failed (`book:<se_url>`, `watch:cycle`, `watch:auth`)
+   and posted once, then once more ("✅ Cleared") when it goes away. Numbers are
+   ignored when comparing errors; a genuinely different error posts again.
+   Search, pre-create, feed and whole-cycle failures wait for a second failure in
+   a row, so one-off blips stay quiet. The reconcile summary no longer counts
+   standing coverage errors, and lists mis-attributed editions only when new.
+5. **One write path per item per cycle** — **done 2026-12-21** (CLAUDE.md
+   invariant 20). The feed poll records the books it handled and the coverage
+   sweep skips them that cycle. Replayed: five failing cycles, the sweep never
+   touched the book, one Discord error, one "cleared" when it recovered.

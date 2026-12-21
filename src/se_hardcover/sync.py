@@ -17,7 +17,7 @@ from .breaker import CreateBreaker
 from .hardcover import DryRunMutation, HardcoverClient
 from .matching import match_book
 from .models import HardcoverBookMatch, MatchDecision, MatchResult, SeBook
-from .notify import Notifier
+from .notify import Notifier, book_alert_key
 from .state import Store
 
 logger = logging.getLogger(__name__)
@@ -186,6 +186,33 @@ def sync_book(
     existing_book_ids: set[int] | None = None,
     breaker: CreateBreaker | None = None,
 ) -> SyncResult:
+    """Process one Standard Ebooks book end to end (see ``_sync_book``).
+
+    Errors are alerted once per book (``Notifier.alert``); this clears the
+    book's alert when it later goes through, posting that it recovered. A queued
+    book was already announced by the queue post, so it clears silently.
+    """
+    result = _sync_book(book, client, store, ref, notifier, force=force,
+                        existing_book_ids=existing_book_ids, breaker=breaker)
+    key = book_alert_key(book.se_url)
+    if result.outcome in (Outcome.ADDED, Outcome.CREATED, Outcome.SKIPPED_EXISTING):
+        notifier.resolve(store, key, f"{book.title} is now {result.outcome.value}")
+    elif result.outcome == Outcome.QUEUED:
+        notifier.resolve(store, key, None)
+    return result
+
+
+def _sync_book(
+    book: SeBook,
+    client: HardcoverClient,
+    store: Store,
+    ref: RefData,
+    notifier: Notifier,
+    *,
+    force: bool = False,
+    existing_book_ids: set[int] | None = None,
+    breaker: CreateBreaker | None = None,
+) -> SyncResult:
     """Process one Standard Ebooks book end to end.
 
     ``existing_book_ids`` is the set of book_ids already carrying a publisher
@@ -219,6 +246,8 @@ def sync_book(
     except Exception as exc:
         logger.warning("Search failed for %s: %s", book.se_url, exc)
         store.mark_processed(book.se_url, "error", detail=f"search: {exc}")
+        notifier.alert(store, book_alert_key(book.se_url), "search", f"{book.title}: {exc}",
+                       after=2)
         return SyncResult(book.se_url, Outcome.ERROR, detail=str(exc))
 
     # 2. Nothing plausible to attach to -> create a fresh Hardcover book.
@@ -231,6 +260,8 @@ def sync_book(
         except Exception as exc:  # can't tell -> don't create; nothing written, retry later
             logger.warning("Pre-create check failed for %s: %s", book.se_url, exc)
             store.mark_processed(book.se_url, "error", detail=f"precheck: {exc}")
+            notifier.alert(store, book_alert_key(book.se_url), "pre-create check",
+                           f"{book.title}: {exc}", after=2)
             return SyncResult(book.se_url, Outcome.ERROR, detail=str(exc))
         if clash is not None:
             hc_book = clash.get("book") or {}
@@ -257,7 +288,8 @@ def sync_book(
             notifier.error("create (book exists, follow-up failed)", f"{book.title}: {inc}")
         except Exception as exc:
             store.mark_processed(book.se_url, "error", detail=f"insert_book: {exc}")
-            notifier.error("insert_book", f"{book.title}: {exc}")
+            notifier.alert(store, book_alert_key(book.se_url), "insert_book",
+                           f"{book.title}: {exc}")
             return SyncResult(book.se_url, Outcome.ERROR, detail=str(exc))
         store.mark_processed(
             book.se_url, "added", book_id=new_book_id, edition_id=edition_id,
@@ -321,7 +353,8 @@ def sync_book(
         notifier.error("insert_edition (edition exists, follow-up failed)", f"{book.title}: {inc}")
     except Exception as exc:
         store.mark_processed(book.se_url, "error", book_id=book_id, detail=f"insert_edition: {exc}")
-        notifier.error("insert_edition", f"{book.title}: {exc}")
+        notifier.alert(store, book_alert_key(book.se_url), "insert_edition",
+                       f"{book.title}: {exc}")
         return SyncResult(book.se_url, Outcome.ERROR, book_id=book_id, detail=str(exc))
 
     store.mark_processed(

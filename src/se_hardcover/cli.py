@@ -37,7 +37,7 @@ from .canary import (
 from .catalog import build_catalog
 from .config import load_settings
 from .hardcover import HardcoverAuthError, HardcoverClient
-from .notify import Notifier
+from .notify import Notifier, book_alert_key
 from .reconcile import reconcile
 from .review import auto_create_orphans, refresh_queue, resolve_review_item
 from .state import Store
@@ -354,12 +354,14 @@ def watch(
             backoff = 60.0
             _touch(settings.heartbeat_path)
         except HardcoverAuthError as exc:
-            notifier.error("watch", f"Auth failure — token expired? {exc}")
+            _alert_cycle(settings, notifier, "watch:auth",
+                         f"Auth failure — token expired? {exc}", after=1)
             log.error("Auth failure: %s", exc)
             time.sleep(min(backoff, 3600))
             backoff = min(backoff * 2, 3600)
         except Exception as exc:
-            notifier.error("watch", f"Cycle failed: {exc}")
+            # A single failed cycle is usually a blip that the next one gets past.
+            _alert_cycle(settings, notifier, "watch:cycle", f"Cycle failed: {exc}", after=2)
             log.exception("Watch cycle failed")
             time.sleep(min(backoff, 3600))
             backoff = min(backoff * 2, 3600)
@@ -369,6 +371,16 @@ def watch(
         _sleep_interruptibly(settings.poll_interval, stopping)
 
     log.info("Watch loop exited.")
+
+
+def _alert_cycle(settings, notifier: Notifier, key: str, detail: str, *, after: int) -> None:
+    """Alert a whole-cycle failure once (the store is closed by the time it lands here)."""
+    try:
+        with Store(settings.state_db_path) as store:
+            notifier.alert(store, key, "watch", detail, after=after)
+    except Exception:  # the state DB may be the problem; a repeat beats silence
+        log.exception("Could not record alert %s", key)
+        notifier.error("watch", detail)
 
 
 def _watch_cycle(settings, notifier: Notifier, *, run_audit: bool = False) -> None:
@@ -381,9 +393,12 @@ def _watch_cycle(settings, notifier: Notifier, *, run_audit: bool = False) -> No
                        interval=settings.contract_check_interval)
         entries = se.fetch_new_releases()
         log.info("Feed: %d entries", len(entries))
+        handled: set[str] = set()  # one write path per book per cycle
         for entry in entries:
-            if store.is_done(entry.se_url) or store.processed_status(entry.se_url) == "queued":
+            if (entry.se_url in handled or store.is_done(entry.se_url)
+                    or store.processed_status(entry.se_url) == "queued"):
                 continue
+            handled.add(entry.se_url)
             try:
                 book = se.fetch_book(entry.se_url)
                 store.upsert_book(book)
@@ -392,12 +407,17 @@ def _watch_cycle(settings, notifier: Notifier, *, run_audit: bool = False) -> No
             except Exception as exc:  # one bad book must not kill the cycle
                 log.exception("Failed on %s", entry.se_url)
                 store.mark_processed(entry.se_url, "error", detail=str(exc))
-                notifier.error("watch", f"{entry.title}: {exc}")
+                notifier.alert(store, book_alert_key(entry.se_url), "watch",
+                               f"{entry.title}: {exc}", after=2)
 
         if run_audit:
             log.info("Running reconcile audit")
             reconcile(client, store, ref, notifier,
-                      check_covers=settings.audit_check_covers, breaker=breaker)
+                      check_covers=settings.audit_check_covers, breaker=breaker, skip=handled)
+
+        # Reaching here means the cycle worked: clear any whole-cycle alert.
+        notifier.resolve(store, "watch:auth", "Hardcover accepts the API token again")
+        notifier.resolve(store, "watch:cycle", "the daemon's cycles are running again")
 
 
 # -- sweep (manual reconcile audit) ---------------------------------------

@@ -84,6 +84,19 @@ CREATE TABLE IF NOT EXISTS create_breaker (
     reset_at      TEXT
 );
 
+-- Errors that repeat every cycle, so each is posted once (and once more when it
+-- clears) instead of hourly. key names what failed (book:<se_url>, watch:cycle);
+-- count is consecutive failures with the same signature (the error, numbers blanked).
+CREATE TABLE IF NOT EXISTS alerts (
+    key           TEXT PRIMARY KEY,
+    signature     TEXT NOT NULL,
+    message       TEXT NOT NULL,
+    count         INTEGER NOT NULL DEFAULT 1,
+    first_seen    TEXT NOT NULL,
+    last_seen     TEXT NOT NULL,
+    posted_at     TEXT
+);
+
 CREATE TABLE IF NOT EXISTS cover_hashes (
     url           TEXT PRIMARY KEY,             -- content-addressed image URL
     dhash         TEXT,                          -- hex dhash; NULL = undecodable image
@@ -248,6 +261,8 @@ class Store:
             c.execute(
                 "UPDATE review_queue SET resolved = 1 WHERE se_url = ?", (se_url,)
             )
+            # A human has dealt with the book, so its error alert is moot.
+            c.execute("DELETE FROM alerts WHERE key = ?", (f"book:{se_url}",))
 
     # -- known duplicates ----------------------------------------------------
 
@@ -290,6 +305,54 @@ class Store:
     def kv_delete(self, key: str) -> None:
         with self._tx() as c:
             c.execute("DELETE FROM kv WHERE key = ?", (key,))
+
+    # -- repeating-error alerts (Notifier.alert) ------------------------------
+
+    def note_alert(self, key: str, signature: str, message: str) -> dict[str, Any]:
+        """Record one more failure for ``key`` and return its row.
+
+        A different signature is a different error: the count restarts and it
+        becomes unposted again, so a new problem on the same target is announced.
+        """
+        with self._tx() as c:
+            c.execute(
+                f"""INSERT INTO alerts (key, signature, message, first_seen, last_seen)
+                    VALUES (?, ?, ?, {_NOW}, {_NOW})
+                    ON CONFLICT(key) DO UPDATE SET
+                        count = CASE WHEN signature = excluded.signature THEN count + 1 ELSE 1 END,
+                        first_seen = CASE WHEN signature = excluded.signature
+                                          THEN first_seen ELSE excluded.first_seen END,
+                        posted_at = CASE WHEN signature = excluded.signature
+                                         THEN posted_at ELSE NULL END,
+                        signature = excluded.signature,
+                        message = excluded.message,
+                        last_seen = excluded.last_seen""",
+                (key, signature, message),
+            )
+        return self.alert(key)  # type: ignore[return-value]
+
+    def alert(self, key: str) -> dict[str, Any] | None:
+        row = self._conn.execute("SELECT * FROM alerts WHERE key = ?", (key,)).fetchone()
+        return dict(row) if row else None
+
+    def mark_alert_posted(self, key: str) -> None:
+        with self._tx() as c:
+            c.execute(f"UPDATE alerts SET posted_at = {_NOW} WHERE key = ?", (key,))
+
+    def clear_alert(self, key: str) -> dict[str, Any] | None:
+        """Forget ``key``'s error; returns the row it had, if any."""
+        row = self.alert(key)
+        if row is not None:
+            with self._tx() as c:
+                c.execute("DELETE FROM alerts WHERE key = ?", (key,))
+        return row
+
+    def open_alerts(self, prefix: str = "") -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT * FROM alerts WHERE substr(key, 1, ?) = ? ORDER BY first_seen",
+            (len(prefix), prefix),
+        ).fetchall()
+        return [dict(r) for r in rows]
 
     # -- create circuit breaker ---------------------------------------------
 
