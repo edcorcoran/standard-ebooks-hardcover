@@ -58,12 +58,35 @@ CREATE TABLE IF NOT EXISTS known_duplicates (
     first_seen    TEXT DEFAULT (datetime('now'))
 );
 
+-- Every automatic create, logged before the mutation is sent (it may commit
+-- even if the call fails). Read by the create circuit breaker (breaker.py).
+CREATE TABLE IF NOT EXISTS create_attempts (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    se_url        TEXT NOT NULL,
+    kind          TEXT NOT NULL,                -- insert_book | insert_edition
+    attempted_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS create_attempts_url ON create_attempts (se_url);
+
+-- Single row: the create circuit breaker. tripped_at NULL means closed.
+CREATE TABLE IF NOT EXISTS create_breaker (
+    id            INTEGER PRIMARY KEY CHECK (id = 1),
+    tripped_at    TEXT,
+    reason        TEXT,
+    alerted_at    TEXT,
+    reset_at      TEXT
+);
+
 CREATE TABLE IF NOT EXISTS cover_hashes (
     url           TEXT PRIMARY KEY,             -- content-addressed image URL
     dhash         TEXT,                          -- hex dhash; NULL = undecodable image
     fetched_at    TEXT DEFAULT (datetime('now'))
 );
 """
+
+
+# Millisecond UTC timestamps, so a reset and a create in the same second order correctly.
+_NOW = "strftime('%Y-%m-%d %H:%M:%f', 'now')"
 
 
 class Store:
@@ -242,6 +265,67 @@ class Store:
                 [(i, current[i]) for i in new],
             )
         return new
+
+    # -- create circuit breaker ---------------------------------------------
+
+    def record_create_attempt(self, se_url: str, kind: str, at: str | None = None) -> None:
+        with self._tx() as c:
+            c.execute(
+                f"INSERT INTO create_attempts (se_url, kind, attempted_at) "
+                f"VALUES (?, ?, COALESCE(?, {_NOW}))",
+                (se_url, kind, at),
+            )
+
+    def prior_create_attempt(self, se_url: str) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM create_attempts WHERE se_url = ? ORDER BY id DESC LIMIT 1",
+            (se_url,),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def recent_create_attempts(self) -> int:
+        """Automatic creates in the last 24 hours, not counting those before a reset."""
+        return self._conn.execute(
+            """SELECT COUNT(*) FROM create_attempts
+                WHERE attempted_at > strftime('%Y-%m-%d %H:%M:%f', 'now', '-1 day')
+                  AND attempted_at > COALESCE(
+                      (SELECT reset_at FROM create_breaker WHERE id = 1), '')"""
+        ).fetchone()[0]
+
+    def breaker_state(self) -> dict[str, Any] | None:
+        """The breaker row while tripped, else None."""
+        row = self._conn.execute(
+            "SELECT * FROM create_breaker WHERE id = 1 AND tripped_at IS NOT NULL"
+        ).fetchone()
+        return dict(row) if row else None
+
+    def trip_breaker(self, reason: str) -> None:
+        with self._tx() as c:
+            c.execute(
+                f"""INSERT INTO create_breaker (id, tripped_at, reason) VALUES (1, {_NOW}, ?)
+                    ON CONFLICT(id) DO UPDATE SET tripped_at = {_NOW}, reason = excluded.reason""",
+                (reason,),
+            )
+
+    def breaker_alert_due(self) -> bool:
+        row = self._conn.execute(
+            "SELECT 1 FROM create_breaker WHERE id = 1 AND tripped_at IS NOT NULL AND "
+            "(alerted_at IS NULL OR alerted_at < strftime('%Y-%m-%d %H:%M:%f', 'now', '-1 day'))"
+        ).fetchone()
+        return row is not None
+
+    def mark_breaker_alerted(self) -> None:
+        with self._tx() as c:
+            c.execute(f"UPDATE create_breaker SET alerted_at = {_NOW} WHERE id = 1")
+
+    def reset_breaker(self) -> None:
+        """Close the breaker. Creates before now stop counting toward the daily limit."""
+        with self._tx() as c:
+            c.execute(
+                f"""INSERT INTO create_breaker (id, reset_at) VALUES (1, {_NOW})
+                    ON CONFLICT(id) DO UPDATE SET tripped_at = NULL, reason = NULL,
+                        alerted_at = NULL, reset_at = {_NOW}"""
+            )
 
     # -- cover-hash cache ----------------------------------------------------
 

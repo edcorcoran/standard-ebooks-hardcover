@@ -63,6 +63,7 @@ Copy `.env.example` to `.env` and fill in:
 | `STATE_DB_PATH` | no | sqlite state file (default `data/se_hardcover.sqlite3`). |
 | `POLL_INTERVAL` | no | Daemon poll interval in seconds (default `3600`). |
 | `AUDIT_INTERVAL` | no | Reconcile-audit cadence in seconds (`0` = every poll cycle). |
+| `CREATE_DAILY_LIMIT` | no | Automatic creates per 24h before the create circuit breaker pauses them (default `10`, `0` = no limit). |
 | `AUDIT_CHECK_COVERS` | no | If `true` (default), the audit also compares cover images. |
 | `HEARTBEAT_PATH` | no | File touched each successful daemon cycle (Docker healthcheck). |
 | `DRY_RUN` | no | If `true`, never send mutations to Hardcover. |
@@ -102,6 +103,10 @@ se-hardcover watch --once
 
 # Reconcile audit — coverage + data accuracy over all SE editions (run by hand)
 se-hardcover sweep
+
+# Create circuit breaker — pauses automatic creates if they look like a loop
+se-hardcover breaker                                  # status + creates in the last 24h
+se-hardcover breaker --reset                          # re-enable after checking Hardcover
 ```
 
 ### The reconcile audit

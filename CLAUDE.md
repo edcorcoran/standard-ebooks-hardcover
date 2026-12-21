@@ -39,6 +39,7 @@ Anything that writes to Hardcover honors `DRY_RUN=true` — use it liberally.
 - `review.py` — resolving queue items (attach/create/skip) + bulk auto-resolve.
 - `audit.py` — discrepancy detection + fixes for existing editions.
 - `reconcile.py` — periodic coverage + data-integrity sweep run by the daemon.
+- `breaker.py` — create circuit breaker: pauses automatic creates that look like a loop.
 - `state.py` — sqlite: catalog cache, processed log, review queue.
 - `webapp.py` + `web/index.html` — FastAPI review UI (optional `[web]` extra).
 
@@ -87,6 +88,12 @@ Tests mirror modules (`tests/test_*.py`) and run fully offline against fixtures.
     author (or has none). If one exists, the book is queued, not created. If the
     check itself fails, nothing is created (`precheck:` error, retried next cycle).
     Manual "create" from the review UI is a human decision and skips the check.
+17. **Every automatic create goes through the create circuit breaker** (`breaker.py`,
+    via `sync_book`). It logs the attempt *before* the mutation and trips on a
+    second automatic create of the same SE book or more than `CREATE_DAILY_LIMIT`
+    (default 10) in 24h. Tripped, it blocks all automatic creates until
+    `se-hardcover breaker --reset`. New automatic create paths must call it too;
+    human-picked creates (review UI/CLI) are exempt. Dry runs skip it.
 
 **Matching rules:**
 

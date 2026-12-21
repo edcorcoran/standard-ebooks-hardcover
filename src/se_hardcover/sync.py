@@ -2,8 +2,9 @@
 
 Given an :class:`SeBook`, it searches Hardcover for the canonical work, and
 either adds a Standard Ebooks edition (when the match is confident) or routes
-the book to the review queue. It never creates a new Hardcover book on its own —
-that only happens through an explicit human decision in the ``review`` command.
+the book to the review queue, or creates a new Hardcover book when there is
+nothing plausible to attach to. Every automatic create passes the create
+circuit breaker (``breaker.py``) first.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ import logging
 from dataclasses import dataclass
 from enum import StrEnum
 
+from .breaker import CreateBreaker
 from .hardcover import DryRunMutation, HardcoverClient
 from .matching import match_book
 from .models import HardcoverBookMatch, MatchDecision, MatchResult, SeBook
@@ -122,6 +124,7 @@ class Outcome(StrEnum):
     QUEUED = "queued"
     ERROR = "error"
     DRY_RUN = "dry_run"
+    BLOCKED = "blocked"  # create circuit breaker is tripped; retried after a reset
 
 
 @dataclass
@@ -181,13 +184,19 @@ def sync_book(
     *,
     force: bool = False,
     existing_book_ids: set[int] | None = None,
+    breaker: CreateBreaker | None = None,
 ) -> SyncResult:
     """Process one Standard Ebooks book end to end.
 
     ``existing_book_ids`` is the set of book_ids already carrying a publisher
     edition. Pass it (fetched once) during bulk backfill to avoid re-querying
     per book; when omitted it is fetched lazily on the first confident match.
+    ``breaker`` gates every create; when omitted a default one is used. Dry runs
+    send no mutations, so they skip it.
     """
+    if breaker is None:
+        breaker = CreateBreaker(store, notifier)
+    guarded = not getattr(client, "dry_run", False)
     if not force and store.is_done(book.se_url):
         return SyncResult(book.se_url, Outcome.SKIPPED_EXISTING, detail="already processed")
 
@@ -199,6 +208,10 @@ def sync_book(
         store.mark_processed(book.se_url, "queued", detail=reason[:500])
         notifier.queued(book.title, reason[:300])
         return SyncResult(book.se_url, Outcome.QUEUED, detail=reason)
+
+    # Every remaining path ends in a create, so don't even search while tripped.
+    if guarded and (tripped := breaker.tripped()) is not None:
+        return SyncResult(book.se_url, Outcome.BLOCKED, detail=f"create breaker: {tripped}")
 
     # 1. Find candidate books on Hardcover.
     try:
@@ -230,6 +243,8 @@ def sync_book(
             notifier.queued(book.title, reason)
             return SyncResult(book.se_url, Outcome.QUEUED, detail=reason)
 
+        if guarded and (blocked := _gate(breaker, book, store, "insert_book")) is not None:
+            return blocked
         try:
             new_book_id, edition_id, cover_detail = _create_new_book(book, client, ref)
         except DryRunMutation:
@@ -294,6 +309,8 @@ def sync_book(
         )
         return SyncResult(book.se_url, Outcome.SKIPPED_EXISTING, book_id=book_id)
 
+    if guarded and (blocked := _gate(breaker, book, store, "insert_edition", book_id)) is not None:
+        return blocked
     try:
         edition_id, cover_detail = create_se_edition(book, client, ref, book_id)
     except DryRunMutation:
@@ -314,6 +331,23 @@ def sync_book(
     return SyncResult(
         book.se_url, Outcome.ADDED, book_id=book_id, edition_id=edition_id, detail=cover_detail
     )
+
+
+def _gate(breaker: CreateBreaker, book: SeBook, store: Store, kind: str,
+          book_id: int | None = None) -> SyncResult | None:
+    """Ask the breaker about one create. None means go ahead (and it is logged)."""
+    block = breaker.check(book.se_url, book.title)
+    if block is None:
+        breaker.record(book.se_url, kind)
+        return None
+    if block.repeat:
+        # A second automatic create of one book is never right: hand it to a human
+        # so the daemon stops touching it, even after the breaker is reset.
+        reason = f"not created again automatically: {block.reason}"[:500]
+        store.enqueue_review(book.se_url, book.title, reason, [])
+        store.mark_processed(book.se_url, "queued", book_id=book_id, detail=reason)
+        return SyncResult(book.se_url, Outcome.QUEUED, book_id=book_id, detail=reason)
+    return SyncResult(book.se_url, Outcome.BLOCKED, book_id=book_id, detail=block.reason)
 
 
 def create_se_edition(

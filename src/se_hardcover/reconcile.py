@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 
 from .audit import audit_editions, auto_fix_discrepancies
+from .breaker import CreateBreaker
 from .catalog import build_catalog
 from .hardcover import HardcoverClient
 from .notify import Notifier
@@ -37,6 +38,7 @@ def reconcile(
     *,
     check_covers: bool = True,
     refresh_catalog: bool = True,
+    breaker: CreateBreaker | None = None,
 ) -> dict:
     """Run one full reconcile pass. Returns a summary dict."""
     summary: dict = {
@@ -45,6 +47,7 @@ def reconcile(
         "coverage_created": 0,
         "coverage_queued": 0,
         "coverage_errors": 0,
+        "coverage_blocked": 0,
         "pending_review": 0,
         "data_fixed": 0,
         "covers_fixed": 0,
@@ -66,7 +69,8 @@ def reconcile(
         status = store.processed_status(book.se_url)
         if status not in (None, "error"):
             continue
-        result = sync_book(book, client, store, ref, notifier, existing_book_ids=existing)
+        result = sync_book(book, client, store, ref, notifier, existing_book_ids=existing,
+                           breaker=breaker)
         if result.outcome == Outcome.ADDED:
             existing.add(result.book_id)
             summary["coverage_added"] += 1
@@ -77,6 +81,8 @@ def reconcile(
             summary["coverage_queued"] += 1
         elif result.outcome == Outcome.ERROR:
             summary["coverage_errors"] += 1
+        elif result.outcome == Outcome.BLOCKED:  # alerted by the breaker itself
+            summary["coverage_blocked"] += 1
     summary["pending_review"] = len(store.pending_reviews())
 
     # 3. Integrity: audit existing editions, auto-fix the mechanical issues.

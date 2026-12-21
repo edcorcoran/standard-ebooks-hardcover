@@ -9,6 +9,7 @@ Subcommands:
   backfill     add editions for catalog books not yet on Hardcover
   review       list / resolve the review queue
   watch        daemon: poll the Atom feed and sync new releases
+  breaker      show or reset the create circuit breaker
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ import typer
 from . import standard_ebooks as se
 from .audit import apply_fixes as apply_fixes_impl
 from .audit import audit_editions, find_duplicates, match_editions, summarize, write_report
+from .breaker import CreateBreaker
 from .catalog import build_catalog
 from .config import load_settings
 from .hardcover import HardcoverAuthError, HardcoverClient
@@ -196,6 +198,9 @@ def backfill(
         # Fetch the existing-editions set once and refresh it as we add, so we
         # never re-query it per book but still avoid duplicates within a run.
         existing = client.se_edition_book_ids(ref.publisher_id)
+        # A human-run bulk job: no daily cap, but a tripped breaker and the
+        # same-book-twice check still apply.
+        breaker = CreateBreaker(store, notifier, daily_limit=0)
         processed = 0
         for book in books:
             if limit and processed >= limit:
@@ -203,7 +208,7 @@ def backfill(
             if not force and store.is_done(book.se_url):
                 continue
             result = sync_book(book, client, store, ref, notifier, force=force,
-                               existing_book_ids=existing)
+                               existing_book_ids=existing, breaker=breaker)
             if result.book_id and result.outcome in (Outcome.ADDED, Outcome.CREATED):
                 existing.add(result.book_id)
             counts[result.outcome.value] = counts.get(result.outcome.value, 0) + 1
@@ -361,6 +366,7 @@ def _watch_cycle(settings, notifier: Notifier, *, run_audit: bool = False) -> No
     client = HardcoverClient(settings.require_token(), dry_run=settings.dry_run)
     with Store(settings.state_db_path) as store:
         ref = resolve_ref_data(client)
+        breaker = CreateBreaker(store, notifier, settings.create_daily_limit)
         entries = se.fetch_new_releases()
         log.info("Feed: %d entries", len(entries))
         for entry in entries:
@@ -369,7 +375,7 @@ def _watch_cycle(settings, notifier: Notifier, *, run_audit: bool = False) -> No
             try:
                 book = se.fetch_book(entry.se_url)
                 store.upsert_book(book)
-                result = sync_book(book, client, store, ref, notifier)
+                result = sync_book(book, client, store, ref, notifier, breaker=breaker)
                 log.info("%s -> %s", entry.title[:50], result.outcome.value)
             except Exception as exc:  # one bad book must not kill the cycle
                 log.exception("Failed on %s", entry.se_url)
@@ -379,7 +385,7 @@ def _watch_cycle(settings, notifier: Notifier, *, run_audit: bool = False) -> No
         if run_audit:
             log.info("Running reconcile audit")
             reconcile(client, store, ref, notifier,
-                      check_covers=settings.audit_check_covers)
+                      check_covers=settings.audit_check_covers, breaker=breaker)
 
 
 # -- sweep (manual reconcile audit) ---------------------------------------
@@ -400,9 +406,36 @@ def sweep(
     notifier = Notifier(settings.discord_webhook_url)
     with Store(settings.state_db_path) as store:
         ref = resolve_ref_data(client)
-        summary = reconcile(client, store, ref, notifier,
-                            check_covers=not no_covers, refresh_catalog=not no_refresh)
+        breaker = CreateBreaker(store, notifier, settings.create_daily_limit)
+        summary = reconcile(client, store, ref, notifier, check_covers=not no_covers,
+                            refresh_catalog=not no_refresh, breaker=breaker)
     typer.echo(f"Reconcile: {summary}")
+
+
+# -- create circuit breaker -----------------------------------------------
+
+
+@app.command()
+def breaker(
+    reset: bool = typer.Option(False, "--reset", help="Re-enable automatic creates."),
+):
+    """Show the create circuit breaker, or reset it after checking Hardcover."""
+    settings = load_settings()
+    with Store(settings.state_db_path) as store:
+        state = store.breaker_state()
+        if reset:
+            store.reset_breaker()
+            typer.echo("Create breaker reset: automatic creates are enabled again."
+                       if state else "Create breaker was not tripped; reset its daily count.")
+            return
+        limit = settings.create_daily_limit or "no limit"
+        typer.echo(f"Automatic creates in the last 24h: "
+                   f"{store.recent_create_attempts()} (limit {limit})")
+        if state:
+            typer.echo(f"TRIPPED at {state['tripped_at'][:19]} UTC: {state['reason']}\n"
+                       "Check Hardcover for duplicates, then run `se-hardcover breaker --reset`.")
+        else:
+            typer.echo("Not tripped: automatic creates are enabled.")
 
 
 def _sleep_interruptibly(seconds: int, stopping: dict) -> None:

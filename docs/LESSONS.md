@@ -9,6 +9,17 @@ updated: 2026-12-21
 Running log of lessons from working on the SE → Hardcover sync. The hard rules
 live in `CLAUDE.md`; this note gives the reasons behind them.
 
+## 2026-12-21: a Hardcover timeout doesn't mean the write failed
+"Delete this edition" in the Hardcover UI returned HTTP 408 every time, with no
+confirmation, yet both deletes had gone through. Same trap as the incident: after
+a timeout, check the server's state before doing anything again. It's also why
+the create circuit breaker logs an attempt *before* sending the create.
+
+## 2026-12-21: guard against the loops you haven't thought of
+Each fix for the orphan-book incident closed one specific path. The create
+circuit breaker closes the class: whatever the bug, the daemon can't create the
+same book twice, or more than a day's worth of books, without a human.
+
 ## 2026-12-21: retry safety has to hold across cycles, not just within one call
 From [[2026-12-21-orphan-books-incident]]. The guard against retrying a create
 worked inside one request. The daemon re-ran the whole create every hour

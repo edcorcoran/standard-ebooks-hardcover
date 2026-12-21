@@ -6,7 +6,7 @@ updated: 2026-12-21
 
 # 2026-12-20: daemon created 12 copies of one new book
 
-See also [[LESSONS]] and the project's `CLAUDE.md` (invariants 13–15).
+See also [[LESSONS]] and the project's `CLAUDE.md` (invariants 13–17).
 
 ## What Ed saw
 
@@ -85,9 +85,13 @@ First cycle after deploy: 1,626 live editions, 0 errors, 0 creates, no Discord p
    look for an edition under our publisher with the same title (`_eq`, one
    query). If one exists, queue the book instead of creating. This works even if
    the state DB is wrong, lost or out of date. It would have stopped 11 of the 12.
-2. **Create circuit breaker.** If a cycle would create more than N books, or the
-   same SE URL more than once per day, switch the daemon to dry-run and alert
-   once. That covers failure modes nobody has seen yet.
+2. **Create circuit breaker** — **done 2026-12-21** (`breaker.py`, CLAUDE.md
+   invariant 17). Every automatic create is logged before it is sent. A second
+   automatic create of the same SE book, or more than `CREATE_DAILY_LIMIT`
+   (default 10; the busiest day in the previous 120 had 3) in 24 hours, pauses
+   all automatic creates and alerts once (then daily while paused).
+   `se-hardcover breaker --reset` re-enables them. It would have stopped the
+   incident at the second copy, whatever the bug.
 3. **API contract canary.** Hardcover's API is beta and changed with no notice.
    Once a day, introspect the input types we send (`EditionInput`,
    `BookDtoInput`, `ContributionInputType`, `ImageInput`), compare them to a

@@ -40,6 +40,11 @@ class Settings(BaseSettings):
     # gated by this.
     audit_check_covers: bool = True
 
+    # Create circuit breaker: automatic creates allowed per 24 hours before it
+    # trips and pauses them (breaker.py). 0 disables the daily limit; the
+    # same-book-twice check always applies.
+    create_daily_limit: int = 10
+
     # Global write guard. When true, no mutations are sent to Hardcover.
     dry_run: bool = False
 
