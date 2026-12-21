@@ -282,6 +282,26 @@ class HardcoverClient:
             if r.get("state") != MERGED_EDITION_STATE
         ]
 
+    def publisher_editions_titled(self, publisher_id: int, title: str) -> list[dict[str, Any]]:
+        """Live editions under a publisher with exactly this title, with book authors.
+
+        The pre-create check: one cheap query that sees what is on Hardcover now,
+        independent of the local state DB.
+        """
+        data = self.execute(
+            """
+            query ($pid: Int!, $title: String!) {
+              editions(where: {publisher_id: {_eq: $pid}, title: {_eq: $title}}) {
+                id book_id state
+                contributions { author { name } }
+                book { id title slug contributions { author { name } } }
+              }
+            }
+            """,
+            {"pid": publisher_id, "title": title},
+        )
+        return [r for r in data.get("editions", []) if r.get("state") != MERGED_EDITION_STATE]
+
     def edition_fields(self, edition_id: int) -> dict[str, Any] | None:
         """Fetch the few fields used to verify a write actually persisted."""
         data = self.execute(

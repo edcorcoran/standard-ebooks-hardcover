@@ -62,6 +62,10 @@ class FakeClient:
         self._edition_state[eid] = dict(dto)
         return {"id": eid, "edition": {"id": eid, "book_id": 7000 + eid}}
 
+    def publisher_editions_titled(self, publisher_id, title):
+        # Editions "already on Hardcover"; tests add rows to simulate a clash.
+        return [e for e in getattr(self, "live_editions", []) if e.get("title") == title]
+
     def book_slug(self, book_id):
         # A freshly created book gets a slug; the numeric id would 404.
         return f"new-book-{book_id}"

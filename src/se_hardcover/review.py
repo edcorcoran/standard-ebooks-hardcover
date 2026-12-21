@@ -21,6 +21,7 @@ from .sync import (
     RefData,
     build_edition_dto,
     create_se_edition,
+    existing_se_edition,
     finalize_edition,
 )
 
@@ -99,6 +100,9 @@ def auto_create_orphans(
         result = find_match(book, client)
         try:
             if result.decision == MatchDecision.CREATE:
+                if existing_se_edition(book, client, ref) is not None:
+                    left += 1  # an SE edition already exists: a human decides
+                    continue
                 resolve_review_item(store, client, ref, item["se_url"], "create")
                 created.append(item["se_url"])
             elif (

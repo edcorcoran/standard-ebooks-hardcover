@@ -125,3 +125,69 @@ def test_cover_counted_only_when_it_persists():
                        "https://se/cover.jpg", "insert_image")
     result = auto_fix_discrepancies(client, [disc])
     assert result["covers_fixed"] == 0 and result["errors"] == 1
+
+
+# --- check before creating (works even when the state DB knows nothing) ------
+
+def _live(title, authors, edition_id=500, book_id=600):
+    contribs = [{"author": {"name": a}} for a in authors]
+    return {"id": edition_id, "book_id": book_id, "title": title, "state": "normalized",
+            "contributions": [], "book": {"id": book_id, "title": title, "slug": "s",
+                                          "contributions": contribs}}
+
+
+def test_existing_se_edition_same_author_blocks_create(tmp_path):
+    client = CountingClient(NO_MATCH)
+    client.live_editions = [_live("Nemesis at Raynham Parva", ["J. J. Connington"])]
+    with Store(tmp_path / "s.sqlite3") as store:  # empty state DB, as after a lost deploy
+        result = sync_book(_nemesis(), client, store, REF, Notifier())
+        assert result.outcome == Outcome.QUEUED
+        assert client.books_created == 0
+        queued = store.pending_reviews()
+        assert queued and queued[0]["se_url"] == URL
+
+
+def test_authorless_existing_edition_blocks_create(tmp_path):
+    # A half-finished create of ours has no authors: still ours, still blocks.
+    client = CountingClient(NO_MATCH)
+    client.live_editions = [_live("Nemesis at Raynham Parva", [])]
+    with Store(tmp_path / "s.sqlite3") as store:
+        assert sync_book(_nemesis(), client, store, REF, Notifier()).outcome == Outcome.QUEUED
+        assert client.books_created == 0
+
+
+def test_same_title_by_another_author_does_not_block(tmp_path):
+    # SE has many "Poetry" / "Short Fiction" books; another author's must not block.
+    client = CountingClient(NO_MATCH)
+    client.live_editions = [_live("Nemesis at Raynham Parva", ["Someone Else"])]
+    with Store(tmp_path / "s.sqlite3") as store:
+        assert sync_book(_nemesis(), client, store, REF, Notifier()).outcome == Outcome.CREATED
+        assert client.books_created == 1
+
+
+def test_precheck_failure_does_not_create_and_retries_later(tmp_path):
+    class Flaky(CountingClient):
+        def publisher_editions_titled(self, publisher_id, title):
+            raise RuntimeError("timeout")
+
+    client = Flaky(NO_MATCH)
+    with Store(tmp_path / "s.sqlite3") as store:
+        result = sync_book(_nemesis(), client, store, REF, Notifier())
+        assert result.outcome == Outcome.ERROR and client.books_created == 0
+        assert store.processed_row(URL)["detail"].startswith("precheck:")
+        # Nothing was written, so the next cycle may try again (not parked).
+        client.publisher_editions_titled = lambda pid, title: []
+        assert sync_book(_nemesis(), client, store, REF, Notifier()).outcome == Outcome.CREATED
+
+
+def test_auto_create_drain_skips_books_already_on_hardcover(tmp_path):
+    from se_hardcover.review import auto_create_orphans
+
+    client = CountingClient(NO_MATCH)
+    client.live_editions = [_live("Nemesis at Raynham Parva", ["J. J. Connington"])]
+    with Store(tmp_path / "s.sqlite3") as store:
+        store.upsert_book(_nemesis())
+        store.enqueue_review(URL, "Nemesis at Raynham Parva", "no match", [])
+        summary = auto_create_orphans(store, client, REF)
+        assert summary["created_count"] == 0 and summary["left"] == 1
+        assert client.books_created == 0

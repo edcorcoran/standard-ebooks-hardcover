@@ -82,6 +82,11 @@ Tests mirror modules (`tests/test_*.py`) and run fully offline against fixtures.
 15. Editions with `state == "duplicate"` were merged into `canonical_id` by a
     librarian. They keep our publisher_id but silently ignore writes, so
     `editions_for_publisher` drops them. Never audit or write to them.
+16. **Check Hardcover before every automatic create.** `existing_se_edition`
+    looks for a live same-title edition under our publisher whose book shares an
+    author (or has none). If one exists, the book is queued, not created. If the
+    check itself fails, nothing is created (`precheck:` error, retried next cycle).
+    Manual "create" from the review UI is a human decision and skips the check.
 
 **Matching rules:**
 

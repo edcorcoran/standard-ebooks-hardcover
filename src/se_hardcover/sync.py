@@ -133,6 +133,28 @@ class SyncResult:
     detail: str = ""
 
 
+def existing_se_edition(book: SeBook, client: HardcoverClient, ref: RefData) -> dict | None:
+    """An SE edition already on Hardcover that this book would duplicate, if any.
+
+    Asked right before an automatic create, so a lost, stale or wrong state DB
+    can't lead to a second copy of a book (the API has no delete). A same-title
+    edition counts as a clash when its book shares an author with the SE book or
+    has no authors at all (a half-finished create of ours). Same-title editions
+    by other authors ("Poetry", "Short Fiction") don't block.
+    """
+    from .matching import shares_author
+
+    se_authors = [c.name for c in book.authors] or [c.name for c in book.contributors]
+    for ed in client.publisher_editions_titled(ref.publisher_id, book.title):
+        hc_book = ed.get("book") or {}
+        names = [(c.get("author") or {}).get("name", "")
+                 for c in (hc_book.get("contributions") or []) + (ed.get("contributions") or [])]
+        names = [n for n in names if n]
+        if not names or shares_author(se_authors, names):
+            return ed
+    return None
+
+
 def build_edition_dto(book: SeBook, ref: RefData) -> dict:
     """Assemble the BookDtoInput for a Standard Ebooks ebook edition."""
     dto: dict = {
@@ -189,6 +211,24 @@ def sync_book(
     # 2. Nothing plausible to attach to -> create a fresh Hardcover book.
     if result.decision == MatchDecision.CREATE:
         from .review import _create_new_book
+
+        # Last check against Hardcover itself before an irreversible create.
+        try:
+            clash = existing_se_edition(book, client, ref)
+        except Exception as exc:  # can't tell -> don't create; nothing written, retry later
+            logger.warning("Pre-create check failed for %s: %s", book.se_url, exc)
+            store.mark_processed(book.se_url, "error", detail=f"precheck: {exc}")
+            return SyncResult(book.se_url, Outcome.ERROR, detail=str(exc))
+        if clash is not None:
+            hc_book = clash.get("book") or {}
+            reason = (f"an SE edition titled {book.title!r} already exists "
+                      f"(edition {clash['id']}, book {clash.get('book_id')}); not creating")
+            cand = [{"id": clash.get("book_id"), "title": hc_book.get("title", book.title),
+                     "slug": hc_book.get("slug", ""), "authors": [], "score": 1.0}]
+            store.enqueue_review(book.se_url, book.title, reason, cand)
+            store.mark_processed(book.se_url, "queued", detail=reason)
+            notifier.queued(book.title, reason)
+            return SyncResult(book.se_url, Outcome.QUEUED, detail=reason)
 
         try:
             new_book_id, edition_id, cover_detail = _create_new_book(book, client, ref)

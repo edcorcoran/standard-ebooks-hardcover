@@ -73,14 +73,13 @@ First cycle after deploy: 1,626 live editions, 0 errors, 0 creates, no Discord p
 - Merge the 11 extra Nemesis books into `nemesis-at-raynham-parva`. Run
   `se-hardcover duplicates` on CrimeMob for the links. There is no merge or
   delete mutation in the API.
-- Commit and push the fix. CrimeMob is running it as an uncommitted patch on
-  5619d9c. After pushing: `git checkout -- . && git clean -fd tests && git pull`
-  there before the next rebuild.
-- The local `.venv` points at a Python 3.14 that is gone. Rebuild it.
+- ~~Commit and push the fix~~ (done; CrimeMob now runs `main`).
+- ~~Rebuild the local `.venv`~~ (done, Python 3.13).
 
 ## Prevention: suggestions
 
-1. **Check before creating** (cheapest strong guard). Just before `insert_book`,
+1. **Check before creating** — **done 2026-12-21** (`existing_se_edition`,
+   CLAUDE.md invariant 16). Just before `insert_book`,
    look for an edition under our publisher with the same title (`_eq`, one
    query). If one exists, queue the book instead of creating. This works even if
    the state DB is wrong, lost or out of date. It would have stopped 11 of the 12.
