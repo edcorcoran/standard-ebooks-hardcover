@@ -296,7 +296,9 @@ def _dhash(data: bytes, size: int = 8) -> int | None:
         img = Image.open(io.BytesIO(data)).convert("L").resize((size + 1, size))
     except Exception:
         return None
-    pixels = list(img.getdata())
+    # One byte per pixel in mode L. Same values as the old getdata(), so cached
+    # hashes stay valid, and it works on every Pillow (getdata goes in Pillow 14).
+    pixels = img.tobytes()
     bits = 0
     for row in range(size):
         for col in range(size):
